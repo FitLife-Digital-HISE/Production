@@ -54,21 +54,56 @@ Da trin 2 kræver manuelt arbejde inde på VM'en, deployes der i to omgange styr
 ## Forudsætninger
 
 - Azure CLI (`az login`)
+- Git og en bash-terminal (Git Bash på Windows, almindelig terminal på Mac/Linux)
 - Images pushet til Docker Hub: `user-service`, `auth-service`, `training-service`, `class-service` og `frontend` (bygges fra `Dockerfile` i Frontend-repoet)
-- En SSH-nøgle
+- En SSH-nøgle (se trin 0)
+
+## Hent koden
+
+`production` og `Docker-compose-common` skal ligge ved siden af hinanden i samme mappe. Kør i en mappe efter eget valg:
+
+```bash
+mkdir fitlife && cd fitlife
+git clone https://github.com/FitLife-Digital-HISE/production.git
+git clone https://github.com/FitLife-Digital-HISE/Docker-compose-common.git
+cd production
+```
+
+Resten af kommandoerne køres fra `production`-mappen.
+
+## Trin 0 – SSH-nøgle
+
+Deploymentet opretter ikke en SSH-nøgle, den skal findes i forvejen. Den bruges til at logge ind på VM'en i trin 2. Tjek om du har en:
+
+```bash
+ls ~/.ssh/*.pub
+```
+
+Hvis der ikke kommer noget, så lav en (tryk Enter til spørgsmålene):
+
+```bash
+ssh-keygen -t ed25519
+```
+
+Det giver `~/.ssh/id_ed25519` (privat, deles aldrig) og `~/.ssh/id_ed25519.pub` (offentlig, sendes til Azure).
 
 ## Trin 1 – netværk og VM
 
+Fra `production`-mappen:
+
 ```bash
+az login
 az group create --name fitlife-prod --location swedencentral
 
-export DOCKER_USER=<docker-hub-bruger>
-export SSH_PUBLIC_KEY="$(cat ~/.ssh/id_rsa.pub)"
-export ADMIN_SOURCE_IP=<din-ip>/32
+export DOCKER_USER=selaleg97   # Docker Hub-brugeren hvor vores images ligger
+export SSH_PUBLIC_KEY="$(cat ~/.ssh/id_ed25519.pub)"
+export ADMIN_SOURCE_IP="$(curl -s https://ifconfig.me)/32"
 export DEPLOY_APPS=false
 
 az deployment group create --resource-group fitlife-prod --parameters main.bicepparam
 ```
+
+`ADMIN_SOURCE_IP` er din offentlige IP, så kun du kan SSH'e ind på VM'en. Skifter du netværk, skal du køre trin 1 igen med den nye IP.
 
 Notér `vmPublicIp` fra outputtet.
 
@@ -76,41 +111,42 @@ Notér `vmPublicIp` fra outputtet.
 
 Vent et par minutter efter trin 1, så cloud-init har installeret Docker.
 
-```bash
-scp -r ../Docker-compose-common azureuser@<vmPublicIp>:~/
-ssh azureuser@<vmPublicIp>
-cd Docker-compose-common
-docker compose up -d
-```
+Vault sættes helt op fra bunden af `vm/setup-vault.sh`. Det kræver ikke en eksisterende Vault: scriptet laver selv certifikat, initialiserer og unsealer Vault og opretter secrets og en bruger til vores services.
 
-Sæt Vault op (inde på VM'en). Spring init/unseal over, hvis `vault/data` allerede er initialiseret – så bruges jeres eksisterende nøgler.
+Fra `production`-mappen. Erstat `indsæt-vmPublicIp` med IP'en fra trin 1 (fx `export VM_IP=20.91.12.34`):
 
 ```bash
-alias v='docker exec -i -e VAULT_ADDR=https://127.0.0.1:8200 -e VAULT_CACERT=/vault/certs/cert.pem -e VAULT_TOKEN=$VAULT_TOKEN vault vault'
+export VM_IP=indsæt-vmPublicIp
 
-v operator init -key-shares=1 -key-threshold=1   # gem unseal key og root token
-v operator unseal <unseal-key>
-export VAULT_TOKEN=<root-token>
-
-v secrets enable -path=secret kv-v2
-v kv put secret/fitlife Secret="$(openssl rand -hex 32)" Issuer=FitLifeAuth
-v kv put secret/mongodb ConnectionString="mongodb://admin:secret123@mongodb:27018/?authSource=admin"
-v kv put secret/rabbitmq Username=fitlife Password=fitlife
-echo 'path "secret/data/*" { capabilities = ["read"] }' | v policy write fitlife -
-v auth enable userpass
-v write auth/userpass/users/fitlife password=<vault-password> policies=fitlife
+scp -r ../Docker-compose-common vm/setup-vault.sh azureuser@$VM_IP:~/
+ssh azureuser@$VM_IP "bash ~/setup-vault.sh"
 ```
+
+Første gang spørger ssh om du stoler på maskinen – skriv `yes`.
+
+Brug en frisk klon af `Docker-compose-common` (som under *Hent koden*). En lokal kopi med en eksisterende `vault/data` virker ikke, fordi scriptet så ikke kender nøglerne.
+
+Scriptet gemmer to filer på VM'en, som bruges i trin 3:
+
+| Fil | Indhold |
+|---|---|
+| `~/vault-keys.txt` | Unseal key og root token. Gem dem et sikkert sted |
+| `~/vault-password.txt` | Password som vores services logger ind i Vault med |
+
+Scriptet kan køres igen. Genstartes VM'en, er Vault låst (sealed) igen – kør så bare `ssh azureuser@$VM_IP "bash ~/setup-vault.sh"` igen.
 
 Bemærk portene: MongoDB er `27018` og Vault er `8100` på VM'en (fra `Docker-compose-common/docker-compose.yml`).
 
 ## Trin 3 – services og gateway
 
-Fra din egen maskine:
+Fra din egen maskine, i `production`-mappen. Variablerne fra trin 1 og `VM_IP` fra trin 2 skal stadig være sat. Har du åbnet en ny terminal, så kør `export`-linjerne igen først.
+
+Password og certifikat hentes direkte fra VM'en:
 
 ```bash
 export DEPLOY_APPS=true
-export VAULT_PASSWORD=<vault-password>
-export VAULT_CA_CERT="$(cat ../Docker-compose-common/vault/certs/cert.pem)"
+export VAULT_PASSWORD="$(ssh azureuser@$VM_IP cat vault-password.txt)"
+export VAULT_CA_CERT="$(ssh azureuser@$VM_IP cat Docker-compose-common/vault/certs/cert.pem)"
 
 az deployment group create --resource-group fitlife-prod --parameters main.bicepparam
 ```
@@ -120,11 +156,13 @@ Notér `publicIp` fra outputtet.
 ## Trin 4 – test
 
 ```bash
-curl http://<publicIp>/user/api/user/version
-curl http://<publicIp>/class/api/class/version
+export PUBLIC_IP=indsæt-publicIp
+
+curl http://$PUBLIC_IP/user/api/user/version
+curl http://$PUBLIC_IP/class/api/class/version
 ```
 
-Frontenden ligger på `http://<publicIp>/`.
+Frontenden ligger på `http://` efterfulgt af `publicIp` i browseren.
 
 ## Opdatering af en service
 

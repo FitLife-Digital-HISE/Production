@@ -3,6 +3,7 @@ param vmName string
 param subnetId string
 param privateIp string
 param adminUsername string
+param vmSize string
 
 @secure()
 param sshPublicKey string
@@ -72,7 +73,7 @@ resource vm 'Microsoft.Compute/virtualMachines@2023-09-01' = {
   location: location
   properties: {
     hardwareProfile: {
-      vmSize: 'Standard_B2s'
+      vmSize: vmSize
     }
     osProfile: {
       computerName: vmName

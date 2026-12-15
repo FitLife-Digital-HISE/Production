@@ -18,6 +18,9 @@ param sshPublicKey string
 @description('IP-adresse der må SSH ind på VM\'en, fx 1.2.3.4/32')
 param adminSourceIp string
 
+@description('Størrelse på backend-VM\'en')
+param vmSize string = 'Standard_B2s_v2'
+
 @description('false = kun netværk og VM. true = også services og gateway (efter Vault er sat op)')
 param deployApps bool = false
 
@@ -52,6 +55,7 @@ module backendVm 'modules/backend-vm.bicep' = {
     subnetId: network.outputs.backendSubnetId
     privateIp: vmPrivateIp
     adminUsername: 'azureuser'
+    vmSize: vmSize
     sshPublicKey: sshPublicKey
     adminSourceIp: adminSourceIp
   }
