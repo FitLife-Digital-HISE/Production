@@ -79,21 +79,10 @@ module services 'modules/services.bicep' = if (deployApps) {
   }
 }
 
-module gateway 'modules/gateway.bicep' = if (deployApps) {
-  name: 'gateway'
-  params: {
-    location: location
-    gatewayName: '${namePrefix}-gateway'
-    subnetId: network.outputs.servicesSubnetId
-    dnsZoneName: dnsZoneName
-    servicesIp: services!.outputs.privateIp
-  }
-}
-
 module frontend 'modules/frontend.bicep' = if (deployApps) {
   name: 'frontend'
   dependsOn: [
-    gateway
+    services
   ]
   params: {
     location: location

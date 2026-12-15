@@ -16,10 +16,8 @@ Application Gateway (offentlig IP, port 80)      ┐ modules/frontend.bicep
 frontend (nginx + Blazor, port 80)               ┘
    │  /auth/ /user/ /training/ /class/
    ▼
-fitGateway (nginx, port 4000)                    ─ modules/gateway.bicep
-   │
-   ▼
 services-containergruppe                         ─ modules/services.bicep
+  fitGateway (nginx) :4000  →  localhost
   userservice :8081 · authservice :8082
   trainingservice :8083 · classservice :8084
    │
@@ -36,18 +34,16 @@ Alt ligger i samme virtuelle netværk             ─ modules/network.bicep
 | `main.bicepparam` | Værdierne til parametrene (hemmeligheder læses fra miljøvariabler) |
 | `modules/network.bicep` | VNet med tre subnets og en privat DNS-zone (`fitlife.internal`) |
 | `modules/backend-vm.bicep` | VM'en til "udefra"-apps. Docker installeres via `vm/cloud-init.yaml` |
-| `modules/services.bicep` | Vores fire services i én containergruppe |
-| `modules/gateway.bicep` | nginx-gatewayen og DNS-navnet `fitGateway` |
+| `modules/services.bicep` | Vores fire services og nginx-gatewayen i én containergruppe, plus DNS-navnet `fitGateway` |
 | `modules/frontend.bicep` | Frontenden og Application Gateway med offentlig IP |
-| `nginx/nginx.conf` | Gatewayens routing. `__SERVICES_IP__` udfyldes af Bicep |
+| `nginx/nginx.conf` | Gatewayens routing til services via `localhost` |
 
 ## Afhængigheder og rækkefølge
 
 1. **network** – alt andet skal have et subnet.
 2. **backend-vm** – skal køre, og Vault skal være sat op, før services kan starte (de henter hemmeligheder fra Vault ved opstart).
-3. **services** – skal findes før gatewayen, fordi gatewayen skal kende dens private IP.
-4. **gateway** – skal findes før frontenden, fordi frontendens nginx slår `fitGateway` op, når den starter.
-5. **frontend** – til sidst, med den offentlige adgang.
+3. **services** (inkl. gatewayen) – skal findes før frontenden, fordi frontendens nginx slår `fitGateway` op, når den starter. Gatewayen ligger i samme containergruppe som services, så den rammer dem på `localhost` og ikke afhænger af en IP der kan skifte.
+4. **frontend** – til sidst, med den offentlige adgang.
 
 Da trin 2 kræver manuelt arbejde inde på VM'en, deployes der i to omgange styret af `deployApps`.
 
@@ -97,7 +93,7 @@ az group create --name fitlife-prod --location swedencentral
 
 export DOCKER_USER=selaleg97   # Docker Hub-brugeren hvor vores images ligger
 export SSH_PUBLIC_KEY="$(cat ~/.ssh/id_ed25519.pub)"
-export ADMIN_SOURCE_IP="$(curl -s https://ifconfig.me)/32"
+export ADMIN_SOURCE_IP="$(curl -s -4 https://ifconfig.me)/32"
 export DEPLOY_APPS=false
 
 az deployment group create --resource-group fitlife-prod --parameters main.bicepparam

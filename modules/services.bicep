@@ -116,11 +116,44 @@ var serviceContainers = [for service in services: {
     resources: {
       requests: {
         cpu: json('0.5')
-        memoryInGB: json('0.75')
+        memoryInGB: json('1.0')
       }
     }
   }
 }]
+
+var gatewayContainer = {
+  name: 'fitgateway'
+  properties: {
+    image: 'nginx:latest'
+    command: [
+      'nginx'
+      '-c'
+      '/etc/nginx/custom/nginx.conf'
+      '-g'
+      'daemon off;'
+    ]
+    ports: [
+      {
+        port: 4000
+        protocol: 'TCP'
+      }
+    ]
+    volumeMounts: [
+      {
+        name: 'nginx-config'
+        mountPath: '/etc/nginx/custom'
+        readOnly: true
+      }
+    ]
+    resources: {
+      requests: {
+        cpu: json('0.25')
+        memoryInGB: json('0.5')
+      }
+    }
+  }
+}
 
 resource containerGroup 'Microsoft.ContainerInstance/containerGroups@2023-05-01' = {
   name: containerGroupName
@@ -141,7 +174,7 @@ resource containerGroup 'Microsoft.ContainerInstance/containerGroups@2023-05-01'
     }
     ipAddress: {
       type: 'Private'
-      ports: [for port in [8081, 8082, 8083, 8084]: {
+      ports: [for port in [4000, 8081, 8082, 8083, 8084]: {
         port: port
         protocol: 'TCP'
       }]
@@ -153,8 +186,31 @@ resource containerGroup 'Microsoft.ContainerInstance/containerGroups@2023-05-01'
           'vault.crt': base64(vaultCaCertificate)
         }
       }
+      {
+        name: 'nginx-config'
+        secret: {
+          'nginx.conf': base64(loadTextContent('../nginx/nginx.conf'))
+        }
+      }
     ]
-    containers: serviceContainers
+    containers: concat(serviceContainers, [gatewayContainer])
+  }
+}
+
+resource dnsZone 'Microsoft.Network/privateDnsZones@2020-06-01' existing = {
+  name: dnsZoneName
+}
+
+resource gatewayRecord 'Microsoft.Network/privateDnsZones/A@2020-06-01' = {
+  parent: dnsZone
+  name: 'fitgateway'
+  properties: {
+    ttl: 60
+    aRecords: [
+      {
+        ipv4Address: containerGroup.properties.ipAddress.ip
+      }
+    ]
   }
 }
 
